@@ -1,0 +1,59 @@
+name: Validate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate the manifests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Clone the index
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.26"
+          # The repository holds no Go module to key a cache on.
+          cache: false
+
+      - name: Install krew
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://github.com/kubernetes-sigs/krew/releases/download/v0.5.0/krew-linux_amd64.tar.gz
+          echo "5d5a221fffdf331d1c5c68d9917530ecd102e0def5b5a6d62eeed1c404efb28a  krew-linux_amd64.tar.gz" | sha256sum --check
+          tar -xzf krew-linux_amd64.tar.gz
+          sudo mv krew-linux_amd64 /usr/local/bin/kubectl-krew
+
+      - name: Install krew's manifest validator
+        run: go install sigs.k8s.io/krew/cmd/validate-krew-manifest@v0.5.0
+
+      # The validator installs every platform of a manifest from its download address,
+      # so it also checks the released archives against the manifest's checksums.
+      - name: Validate each manifest
+        run: |
+          shopt -s nullglob
+          for manifest in plugins/*.yaml; do
+            validate-krew-manifest -manifest "$manifest"
+          done
+
+      - name: Install each plugin from the index the way a user does
+        run: |
+          shopt -s nullglob
+          export PATH="$HOME/.krew/bin:$PATH"
+          kubectl krew index add jupyter-infra "file://$GITHUB_WORKSPACE"
+          for manifest in plugins/*.yaml; do
+            plugin=$(basename "$manifest" .yaml)
+            kubectl krew install "jupyter-infra/$plugin"
+            kubectl "$plugin" --help > /dev/null
+          done
